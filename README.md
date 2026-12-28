@@ -20,6 +20,14 @@
 
 ## ลิงก์ใช้งานจริงของ repo นี้ (พร้อมใช้ได้ทันที)
 
+**กดเปิดลิงก์แล้วเห็น offset เลย (เปิดใน browser ได้ทันที ไม่ต้อง download):**
+
+- [FFlags.hpp — C++ Header](https://raw.githubusercontent.com/scaryiguess/roblox-offsets/main/FFlags.hpp)
+- [FFlags.json — JSON ทั้งหมด](https://raw.githubusercontent.com/scaryiguess/roblox-offsets/main/FFlags.json)
+- [FFlags.json ผ่าน GitHub Pages (cache สั้นกว่า)](https://scaryiguess.github.io/roblox-offsets/FFlags.json)
+- [meta.json — เวอร์ชัน / สถานะ verify](https://scaryiguess.github.io/roblox-offsets/meta.json)
+
+
 - **C++ Header:** `https://raw.githubusercontent.com/scaryiguess/roblox-offsets/main/FFlags.hpp`
 - **JSON (เต็ม):** `https://raw.githubusercontent.com/scaryiguess/roblox-offsets/main/FFlags.json`
 - **เช็กเวอร์ชัน build:** `https://raw.githubusercontent.com/scaryiguess/roblox-offsets/main/version`
@@ -53,7 +61,7 @@ uintptr_t flagToValueOff = FFlagOffsets::FlagToValue; // offset จาก descri
 python dumper.py --out . --force
 
 # ระบุ exe เอง (ไม่ต้องโหลด zip)
-python dumper.py --exe "C:\path	o\RobloxPlayerBeta.exe" --out out-test --force
+python dumper.py --exe "C:/path/to/RobloxPlayerBeta.exe" --out out-test --force
 
 # โหมดอ่าน memory จาก process จริงแบบ read-only (เปรียบเทียบ/ใช้งานทั่วไป)
 python dumper.py --method runtime --out out-rt --force
