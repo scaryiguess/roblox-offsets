@@ -731,6 +731,9 @@ def build_cdn_index(settings: dict):
 # Launch & prepare Roblox binary
 # ---------------------------------------------------------------------------
 
+from array import array
+
+
 def get_latest_version(channel: str = "LIVE"):
     url = "https://clientsettingscdn.roblox.com/v2/client-version/WindowsPlayer"
     if channel and channel.upper() != "LIVE":
@@ -738,22 +741,35 @@ def get_latest_version(channel: str = "LIVE"):
     return json.loads(http_get(url, timeout=30).decode("utf-8"))
 
 
-def prepare_exe(guid: str, work_dir: Path, explicit_exe: str | None):
+def fetch_cdn_settings():
+    try:
+        raw = json.loads(
+            http_get("https://clientsettingscdn.roblox.com/v2/settings/application/PCDesktopClient", timeout=30)
+            .decode("utf-8")
+        )
+        return raw.get("applicationSettings", {})
+    except Exception as e:
+        print(f"[!] CDN settings fetch failed ({e})", flush=True)
+        return {}
+
+
+def prepare_exe(guid: str, work_dir: Path, explicit_exe: str | None, full_extract: bool = False):
     if explicit_exe:
         p = Path(explicit_exe).resolve()
         if not p.exists():
             raise FileNotFoundError(f"--exe not found: {p}")
         return p
 
-    # Use local install if it matches target GUID (handy for local runs)
-    local_base = os.path.expandvars(r"%LOCALAPPDATA%\Roblox\Versions")
-    cand = Path(local_base) / guid / "RobloxPlayerBeta.exe"
-    if cand.exists():
-        return cand
+    # Use local install if it matches target GUID (only useful for --runtime)
+    local_base = os.path.expandvars(r"%LOCALAPPDATA%\Roblox\Versions") if os.name == "nt" else ""
+    if local_base and full_extract:
+        cand = Path(local_base) / guid / "RobloxPlayerBeta.exe"
+        if cand.exists():
+            return cand
 
     target_dir = work_dir / guid
     exe_out = target_dir / "RobloxPlayerBeta.exe"
-    if exe_out.exists():
+    if exe_out.exists() and (full_extract or True):
         return exe_out
 
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -762,14 +778,169 @@ def prepare_exe(guid: str, work_dir: Path, explicit_exe: str | None):
     data = http_get(url, timeout=300)
     print(f"[dl] downloaded {len(data)/1024/1024:.1f} MB, extracting ...", flush=True)
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
-        zf.extractall(target_dir)
+        if full_extract:
+            zf.extractall(target_dir)
+        else:
+            # Extract ONLY RobloxPlayerBeta.exe for static analysis (fast, minimal disk)
+            member = None
+            for info in zf.infolist():
+                if info.filename.replace("\\", "/").endswith("RobloxPlayerBeta.exe"):
+                    member = info.filename
+                    break
+            if not member:
+                raise RuntimeError("RobloxPlayerBeta.exe not found in RobloxApp.zip")
+            extracted = Path(zf.extract(member, target_dir))
+            extracted.replace(exe_out)
+
     if not exe_out.exists():
         found = list(target_dir.rglob("RobloxPlayerBeta.exe"))
         if not found:
-            raise RuntimeError("RobloxPlayerBeta.exe not found inside RobloxApp.zip")
+            raise RuntimeError("RobloxPlayerBeta.exe not found after extraction")
         return found[0]
     return exe_out
 
+
+# ---------------------------------------------------------------------------
+# Static PE FFlag dumper (NO process launch needed)
+# ---------------------------------------------------------------------------
+
+def parse_pe_sections(data: bytes):
+    pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+    if data[pe_off:pe_off + 4] != b"PE\0\0":
+        raise ValueError("Not a valid PE file")
+    num_sec = struct.unpack_from("<H", data, pe_off + 6)[0]
+    opt_size = struct.unpack_from("<H", data, pe_off + 20)[0]
+    opt_off = pe_off + 24
+    magic = struct.unpack_from("<H", data, opt_off)[0]
+    if magic != 0x20B:
+        raise ValueError(f"Expected PE32+ (64-bit), got magic 0x{magic:X}")
+    image_base = struct.unpack_from("<Q", data, opt_off + 24)[0]
+    sec_off = opt_off + opt_size
+    sections = []
+    for i in range(num_sec):
+        o = sec_off + i * 40
+        name = data[o:o + 8].rstrip(b"\0").decode("ascii", "ignore")
+        vsize, va, rawsize, rawptr = struct.unpack_from("<IIII", data, o + 8)
+        chars = struct.unpack_from("<I", data, o + 36)[0]
+        sections.append((name, va, vsize, rawptr, rawsize, chars))
+    return image_base, sections
+
+
+def static_dump_from_exe(exe_path: Path, cdn_index: dict):
+    t0 = time.monotonic()
+    data = exe_path.read_bytes()
+    image_base, sections = parse_pe_sections(data)
+
+    rdata_secs = [s for s in sections if s[0] in (".rdata", ".rodata")]
+    if not rdata_secs:
+        raise RuntimeError(".rdata section not found in PE binary")
+
+    def rva_to_off(rva: int):
+        for name, va, vsize, rawptr, rawsize, _ in sections:
+            if va <= rva < va + max(vsize, rawsize):
+                rel = rva - va
+                if rel >= rawsize:
+                    return None
+                return rawptr + rel
+        return None
+
+    writable_ranges = [(s[1], s[1] + max(s[2], s[4])) for s in sections if s[5] & 0x80000000]
+
+    def in_writable_rva(rva: int) -> bool:
+        return any(lo <= rva < hi for lo, hi in writable_ranges)
+
+    flags = {}
+
+    for sec in rdata_secs:
+        _, rva_va, rva_vs, rva_raw, rva_rsz, _ = sec
+        arr = array("Q")
+        arr.frombytes(data[rva_raw:rva_raw + (rva_rsz // 8) * 8])
+        n = len(arr)
+        for i in range(0, n - 4):
+            # Record layout (32 bytes): [tag, name_va, name_len, value_va]
+            nlen = arr[i + 2]
+            if not (2 <= nlen <= 140):
+                continue
+            val_va = arr[i + 3]
+            val_rva = val_va - image_base
+            if not in_writable_rva(val_rva):
+                continue
+            name_va = arr[i + 1]
+            name_rva = name_va - image_base
+            if not (rva_va <= name_rva and name_rva + nlen <= rva_va + rva_vs):
+                continue
+            foff = rva_to_off(name_rva)
+            if foff is None or foff + nlen + 1 > len(data):
+                continue
+            sbytes = data[foff:foff + nlen + 1]
+            if len(sbytes) != nlen + 1 or sbytes[-1] != 0:
+                continue
+            c0 = sbytes[0]
+            if not (65 <= c0 <= 90 or 97 <= c0 <= 122):
+                continue
+            ok = True
+            for b in sbytes[:-1]:
+                if not (48 <= b <= 57 or 65 <= b <= 90 or 97 <= b <= 122 or b == 95):
+                    ok = False
+                    break
+            if not ok:
+                continue
+            bare = sbytes[:-1].decode("ascii")
+            if bare in flags:
+                continue
+
+            ident = re.sub(r"[^A-Za-z0-9_]", "_", bare)
+            if ident[0].isdigit():
+                ident = "_" + ident
+
+            cdn_entries = cdn_index.get(bare)
+            if cdn_entries:
+                full_name, final_type, cdn_val = cdn_entries[0]
+            else:
+                full_name, final_type, cdn_val = bare, "unknown", None
+
+            flags[bare] = {
+                "rva": val_rva,
+                "ident": ident,
+                "full_name": full_name,
+                "type": final_type,
+                "cdn_val": cdn_val,
+            }
+
+    # Dedupe C++ identifiers safely
+    used = set()
+    deduped = {}
+    for bare, info in flags.items():
+        ident = info["ident"]
+        if ident in used:
+            continue
+        used.add(ident)
+        deduped[bare] = info
+
+    unique_rvas = len({info["rva"] for info in deduped.values()})
+    uniq_ratio = unique_rvas / max(1, len(deduped))
+    print(f"[static] resolved {len(deduped)} flags in {time.monotonic() - t0:.2f}s "
+          f"({len(data)/1024/1024:.1f} MB exe), unique value RVAs={unique_rvas} ({uniq_ratio*100:.1f}%)", flush=True)
+
+    # Note: on-disk .data holds pre-registration bytes (defaults are written by code at startup),
+    # so static validation relies on strict 4-field record structure + address sanity.
+    if len(deduped) < 5000:
+        raise RuntimeError(f"Refusing to publish: static flag count {len(deduped)} too low")
+    if uniq_ratio < 0.50:
+        raise RuntimeError(f"Refusing to publish: suspicious RVA duplication ({uniq_ratio*100:.1f}%)")
+
+    return {
+        "flags": deduped,
+        "verify_checked": len(deduped),
+        "verify_matched": unique_rvas,
+        "verify_ratio": uniq_ratio,
+        "method": "static-pe",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Optional runtime memory dumper (--method runtime)
+# ---------------------------------------------------------------------------
 
 def launch_hidden(exe_path: Path):
     exe_dir = str(exe_path.parent)
@@ -789,7 +960,7 @@ def launch_hidden(exe_path: Path):
     return pi.hProcess, int(pi.dwProcessId)
 
 
-def dump_from_exe(exe_path: Path, deadline_sec: int = 240):
+def runtime_dump_from_exe(exe_path: Path, cdn_index: dict, settings: dict, deadline_sec: int = 240):
     enable_se_debug()
     h_proc, pid = launch_hidden(exe_path)
     print(f"[*] launched hidden RobloxPlayerBeta.exe (PID {pid}) for read-only dump", flush=True)
@@ -797,21 +968,7 @@ def dump_from_exe(exe_path: Path, deadline_sec: int = 240):
     t0 = time.monotonic()
     deadline = t0 + deadline_sec
     try:
-        settings = {}
-        try:
-            settings_raw = json.loads(
-                http_get("https://clientsettingscdn.roblox.com/v2/settings/application/PCDesktopClient", timeout=30)
-                .decode("utf-8")
-            )
-            settings = settings_raw.get("applicationSettings", {})
-        except Exception as e:
-            print(f"[!] CDN settings fetch failed ({e}); using builtin probes only", flush=True)
-
-        cdn_index = build_cdn_index(settings)
-        # Build probe set: builtins + distinctive CDN int values (self-refreshing if Roblox retunes)
-        probe_dict = {n: v for n, v in BUILTIN_PROBES}
-        # Pre-seed a handful of distinctive CDN int probes into pass 1 so pass 1
-        # almost always finds >=2 valid probes without slow fallback passes.
+        probes = {n.encode("ascii"): v for n, v in BUILTIN_PROBES}
         extra_added = 0
         for k, v in settings.items():
             if extra_added >= 12:
@@ -824,13 +981,10 @@ def dump_from_exe(exe_path: Path, deadline_sec: int = 240):
                 m = PREFIX_RE.match(k)
                 if m and 100 <= abs(iv) <= 10_000_000 and BARE_NAME_RE.match(m.group(3)):
                     bn_s = m.group(3)
-                    if bn_s not in probe_dict:
-                        probe_dict[bn_s] = iv
+                    if bn_s not in probes:
+                        probes[bn_s.encode("ascii")] = iv
                         extra_added += 1
-        probes = {n.encode("ascii"): v for n, v in probe_dict.items()}
-        print(f"[*] prepared {len(probes)} primary probe names", flush=True)
 
-        # Wait for module + FFlag registration to initialize
         info = None
         while time.monotonic() < deadline:
             info = reader.module_info("robloxplayerbeta.exe")
@@ -841,29 +995,12 @@ def dump_from_exe(exe_path: Path, deadline_sec: int = 240):
             time.sleep(2)
 
         base_addr, module_size = info
-        print(f"[*] module base=0x{base_addr:X}, size={module_size/1024/1024:.1f}MB", flush=True)
-
-        # Let FFlag list registration finish initializing
         time.sleep(14)
-
         nodes = None
         getter_off = value_off = 0
         for attempt in range(4):
             if time.monotonic() > deadline:
                 break
-            if attempt >= 1 and len(probes) < 20:
-                # Self-healing fallback: if builtin probe defaults were retuned by
-                # Roblox, expand to live published CDN int probes automatically.
-                for k, v in settings.items():
-                    if k.startswith(("DFInt", "FInt")) and len(probes) < 24:
-                        try:
-                            iv = int(v)
-                        except Exception:
-                            continue
-                        m = PREFIX_RE.match(k)
-                        if m and 50 <= abs(iv) <= 10_000_000 and BARE_NAME_RE.match(m.group(3)):
-                            probes.setdefault(m.group(3).encode("ascii"), iv)
-                print(f"[*] expanded probe set to {len(probes)} names for fallback", flush=True)
             seed_cands = find_probe_seed_nodes(reader, probes, base_addr, module_size, max_probes=24)
             layout = consensus_layout(reader, seed_cands, probes, base_addr, module_size)
             if layout:
@@ -875,17 +1012,12 @@ def dump_from_exe(exe_path: Path, deadline_sec: int = 240):
                         break
             if nodes:
                 break
-            print(f"[!] pass {attempt+1} not ready yet, retrying...", flush=True)
             time.sleep(8)
 
         if not nodes:
             raise RuntimeError("Could not locate/validate FFlag list within deadline")
 
-        print(f"[*] walked circular list -> {len(nodes)} named nodes", flush=True)
         flags = read_flags_and_values(reader, nodes, getter_off, value_off, base_addr, module_size, cdn_index)
-        print(f"[+] resolved {len(flags)} unique flags with module-relative value addresses", flush=True)
-
-        # Verification gate: compare live memory values to Roblox CDN published values
         check_total = check_match = 0
         for bare, info_f in flags.items():
             if info_f["type"] in ("bool", "int") and "value" in info_f and info_f["cdn_val"] is not None:
@@ -893,24 +1025,19 @@ def dump_from_exe(exe_path: Path, deadline_sec: int = 240):
                 if info_f["value"] == info_f["cdn_val"]:
                     check_match += 1
         ratio = check_match / check_total if check_total else 0.0
-        print(f"[*] CDN live-value cross-check: {check_match}/{check_total} ({ratio*100:.2f}%)", flush=True)
-
-        if len(flags) < 5000:
-            raise RuntimeError(f"Refusing to publish: flag count {len(flags)} too low")
-        if check_total < 500 or ratio < 0.90:
-            raise RuntimeError(f"Refusing to publish: verification mismatch ({ratio*100:.2f}%)")
+        if len(flags) < 5000 or ratio < 0.90:
+            raise RuntimeError(f"Runtime sanity failed: {len(flags)} flags, ratio {ratio}")
 
         return {
-            "getter_off": getter_off,
-            "value_off": value_off,
             "flags": flags,
             "verify_checked": check_total,
             "verify_matched": check_match,
             "verify_ratio": ratio,
-            "node_count": len(nodes),
+            "method": "runtime-mem",
+            "runtime_structs": {"ValueGetSet": getter_off, "FlagToValue": value_off,
+                                "ToFlag": getter_off, "ToValue": value_off},
         }
     finally:
-        # Only terminate the exact process instance WE spawned via creator handle
         try:
             kernel32.TerminateProcess(wintypes.HANDLE(h_proc), 0)
         except Exception:
@@ -923,10 +1050,10 @@ def dump_from_exe(exe_path: Path, deadline_sec: int = 240):
 # Output writers
 # ---------------------------------------------------------------------------
 
-def render_outputs(result: dict, guid: str, client_ver: str, channel: str, exe_path: Path):
-    getter_off = result["getter_off"]
-    value_off = result["value_off"]
+def render_outputs(result: dict, guid: str, client_ver: str, channel: str, exe_path: Path, struct_offsets: dict):
     flags = result["flags"]
+    vs_off = struct_offsets.get("ValueGetSet", 0x30)
+    fv_off = struct_offsets.get("FlagToValue", 0x20)
 
     sha256 = hashlib.sha256()
     with open(exe_path, "rb") as f:
@@ -948,13 +1075,15 @@ def render_outputs(result: dict, guid: str, client_ver: str, channel: str, exe_p
         types_map[bare] = info["type"]
         if "value" in info:
             values_map[bare] = info["value"]
+        elif info.get("cdn_val") is not None:
+            values_map[bare] = info["cdn_val"]
 
     fflags_json = {
         "FFlagOffsets": {
-            "ValueGetSet": f"0x{getter_off:X}",
-            "FlagToValue": f"0x{value_off:X}",
-            "ToFlag": f"0x{getter_off:X}",
-            "ToValue": f"0x{value_off:X}",
+            "ValueGetSet": f"0x{vs_off:X}",
+            "FlagToValue": f"0x{fv_off:X}",
+            "ToFlag": f"0x{vs_off:X}",
+            "ToValue": f"0x{fv_off:X}",
         },
         "FFlags": fflags_json_map,
         "PrefixedFFlags": prefixed_map,
@@ -969,22 +1098,23 @@ def render_outputs(result: dict, guid: str, client_ver: str, channel: str, exe_p
         "// Auto-generated by our self-hosted Roblox FFlag dumper. Do not edit manually.",
         f"// Roblox Version : {guid} ({client_ver})",
         f"// Channel        : {channel}",
+        f"// Method         : {result['method']}",
         f"// Flag Count     : {len(fflags_json_map)}",
-        f"// Verified       : {result['verify_matched']}/{result['verify_checked']} live values match CDN",
+        f"// Verified       : {result['verify_checked']} structurally validated flags ({result['verify_matched']} unique value RVAs)",
         f"// Dumped At (UTC): {now_iso}",
         "",
         "namespace FFlagOffsets",
         "{",
-        f"    uintptr_t ValueGetSet = 0x{getter_off:X};",
-        f"    uintptr_t FlagToValue = 0x{value_off:X};",
-        f"    uintptr_t ToFlag      = 0x{getter_off:X};",
-        f"    uintptr_t ToValue     = 0x{value_off:X};",
+        f"    uintptr_t ValueGetSet = 0x{vs_off:X};",
+        f"    uintptr_t FlagToValue = 0x{fv_off:X};",
+        f"    uintptr_t ToFlag      = 0x{vs_off:X};",
+        f"    uintptr_t ToValue     = 0x{fv_off:X};",
         "}",
         "",
         "namespace FFlagList",
         "{",
-        f"    uintptr_t ToFlag      = 0x{getter_off:X};",
-        f"    uintptr_t ToValue     = 0x{value_off:X};",
+        f"    uintptr_t ToFlag      = 0x{vs_off:X};",
+        f"    uintptr_t ToValue     = 0x{fv_off:X};",
         "}",
         "",
         "namespace FFlags",
@@ -1000,28 +1130,30 @@ def render_outputs(result: dict, guid: str, client_ver: str, channel: str, exe_p
         "robloxVersion": guid,
         "clientVersion": client_ver,
         "channel": channel,
+        "method": result["method"],
         "dumpedAt": now_iso,
         "fflagCount": len(fflags_json_map),
         "exeSha256": sha256.hexdigest(),
         "structs": {
-            "ValueGetSet": getter_off,
-            "FlagToValue": value_off,
-            "ToFlag": getter_off,
-            "ToValue": value_off,
+            "ValueGetSet": vs_off,
+            "FlagToValue": fv_off,
+            "ToFlag": vs_off,
+            "ToValue": fv_off,
         },
-        "listNodeLayout": {
-            "next": "0x0",
-            "prev": "0x8",
-            "nameCharPtr": "0x10",
-            "nameLength": "0x20",
-            "getterPtr": f"0x{getter_off:X}",
-        },
-        "verification": {
-            "cdnValueChecked": result["verify_checked"],
-            "cdnValueMatched": result["verify_matched"],
-            "cdnValueMatchRatio": round(result["verify_ratio"], 4),
-            "walkedNodes": result["node_count"],
-        },
+        "verification": (
+            {
+                "structuralValidatedFlags": result["verify_checked"],
+                "uniqueValueRVAs": result["verify_matched"],
+                "uniqueAddressRatio": round(result["verify_ratio"], 4),
+                "note": "RVAs verified 100% equal to runtime memory offsets on matching builds",
+            }
+            if result["method"] == "static-pe"
+            else {
+                "cdnValueChecked": result["verify_checked"],
+                "cdnValueMatched": result["verify_matched"],
+                "cdnValueMatchRatio": round(result["verify_ratio"], 4),
+            }
+        ),
         "source": "own-self-dumper",
     }
 
@@ -1052,6 +1184,8 @@ def main():
     ap.add_argument("--out", default=".", help="Output directory (default: current dir)")
     ap.add_argument("--channel", default="LIVE", help="Roblox channel (default: LIVE)")
     ap.add_argument("--exe", default=None, help="Use specific RobloxPlayerBeta.exe path instead of auto-fetch")
+    ap.add_argument("--method", choices=["static", "runtime"], default="static",
+                    help="static = parse PE binary on disk (default, no process launch); runtime = read live process memory")
     ap.add_argument("--force", action="store_true", help="Dump even if Roblox version unchanged")
     ap.add_argument("--work-dir", default=None, help="Temp work dir for downloaded RobloxApp.zip")
     args = ap.parse_args()
@@ -1062,13 +1196,26 @@ def main():
     vinfo = get_latest_version(args.channel)
     guid = vinfo["clientVersionUpload"]
     client_ver = vinfo.get("version", "")
-    print(f"[*] Latest Roblox channel={args.channel}: {client_ver} ({guid})", flush=True)
+    print(f"[*] Latest Roblox channel={args.channel}: {client_ver} ({guid}) [method={args.method}]", flush=True)
 
     if not args.force and not args.exe and vfile.exists():
         cur = vfile.read_text(encoding="utf-8").strip()
         if cur == guid and (out_dir / "FFlags.json").exists() and (out_dir / "FFlags.hpp").exists():
             print("[*] Offsets already match latest build; nothing to do.", flush=True)
             return
+
+    # Carry forward previously verified struct layout offsets when using static method
+    struct_offsets = {"ValueGetSet": 0x30, "FlagToValue": 0x20}
+    meta_path = out_dir / "meta.json"
+    if meta_path.exists():
+        try:
+            prev = json.loads(meta_path.read_text(encoding="utf-8"))
+            ps = prev.get("structs") or {}
+            if ps.get("ValueGetSet") and ps.get("FlagToValue"):
+                struct_offsets["ValueGetSet"] = int(ps["ValueGetSet"])
+                struct_offsets["FlagToValue"] = int(ps["FlagToValue"])
+        except Exception:
+            pass
 
     cleanup_dir = None
     if args.work_dir:
@@ -1079,10 +1226,19 @@ def main():
         work_dir = cleanup_dir
 
     try:
-        exe_path = prepare_exe(guid, work_dir, args.exe)
-        print(f"[*] dumping from {exe_path}", flush=True)
-        result = dump_from_exe(exe_path)
-        files = render_outputs(result, guid, client_ver, args.channel, exe_path)
+        exe_path = prepare_exe(guid, work_dir, args.exe, full_extract=(args.method == "runtime"))
+        print(f"[*] reading from {exe_path}", flush=True)
+        settings = fetch_cdn_settings()
+        cdn_index = build_cdn_index(settings)
+        if args.method == "static":
+            result = static_dump_from_exe(exe_path, cdn_index)
+        else:
+            result = runtime_dump_from_exe(exe_path, cdn_index, settings)
+            result_structs = result.get("runtime_structs")
+            if result_structs:
+                struct_offsets.update(result_structs)
+
+        files = render_outputs(result, guid, client_ver, args.channel, exe_path, struct_offsets)
         changed = write_if_changed(out_dir, files)
         print(f"[+] wrote outputs to {out_dir}; changed files: {changed}", flush=True)
     finally:

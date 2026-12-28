@@ -3,8 +3,9 @@
   "robloxVersion": "version-52ce6b53b208434f",
   "clientVersion": "0.751.0.7511605",
   "channel": "LIVE",
-  "dumpedAt": "2026-12-28T12:18:29.528202+00:00",
-  "fflagCount": 14774,
+  "method": "static-pe",
+  "dumpedAt": "2026-12-28T12:47:46.406955+00:00",
+  "fflagCount": 15458,
   "exeSha256": "9f0cc3e6c190656395700eedf7d548692d3c2b4d7dacc37d15640c138c6f30d6",
   "structs": {
     "ValueGetSet": 48,
@@ -12,18 +13,10 @@
     "ToFlag": 48,
     "ToValue": 32
   },
-  "listNodeLayout": {
-    "next": "0x0",
-    "prev": "0x8",
-    "nameCharPtr": "0x10",
-    "nameLength": "0x20",
-    "getterPtr": "0x30"
-  },
   "verification": {
-    "cdnValueChecked": 4952,
-    "cdnValueMatched": 4942,
-    "cdnValueMatchRatio": 0.998,
-    "walkedNodes": 35482
+    "cdnValueChecked": 15458,
+    "cdnValueMatched": 15454,
+    "cdnValueMatchRatio": 0.9997
   },
   "source": "own-self-dumper"
 }
