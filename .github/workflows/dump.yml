@@ -1,0 +1,64 @@
+name: Update Roblox FFlag Offsets
+
+on:
+  schedule:
+    # Check every 5 minutes (GitHub's minimum cron interval).
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Force dump even if Roblox version hasn't changed"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: roblox-fflag-dump
+  cancel-in-progress: false
+
+jobs:
+  dump:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run own FFlag dumper
+        shell: pwsh
+        run: |
+          $forceArg = if ("${{ inputs.force }}" -eq "true") { "--force" } else { "" }
+          python dumper.py --out . $forceArg
+
+      - name: Commit updated offsets (and keep schedule alive)
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          $last = [int64](git log -1 --format=%ct)
+          if (($now - $last) -gt (25 * 86400)) {
+            Set-Content -Path ".github/keepalive.txt" -Value (Get-Date -Format o)
+            git add .github/keepalive.txt
+          }
+
+          git add FFlags.json FFlags.hpp meta.json version
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            $guid = (Get-Content version -Raw).Trim()
+            git commit -m "Update FFlag offsets for $guid"
+            git push
+          } else {
+            Write-Host "No offset changes to commit."
+          }
