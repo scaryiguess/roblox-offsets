@@ -37,8 +37,11 @@ jobs:
       - name: Run own FFlag dumper
         shell: pwsh
         run: |
-          $forceArg = if ("${{ inputs.force }}" -eq "true") { "--force" } else { "" }
-          python dumper.py --out . $forceArg
+          $dumperArgs = @("dumper.py", "--out", ".")
+          if ("${{ inputs.force }}" -eq "true") {
+            $dumperArgs += "--force"
+          }
+          python @dumperArgs
 
       - name: Commit updated offsets (and keep schedule alive)
         shell: pwsh
