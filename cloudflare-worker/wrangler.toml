@@ -1,0 +1,8 @@
+name = "roblox-fflag-watchdog"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+account_id = "21fc99888bf998432955caf75fcf7091"
+workers_dev = true
+
+[triggers]
+crons = ["*/5 * * * *"]

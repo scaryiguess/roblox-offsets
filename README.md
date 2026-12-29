@@ -72,3 +72,14 @@ python dumper.py --method runtime --out out-rt --force
 - `dumper.py` — ตัวดัมป์หลักทั้งหมด (Python stdlib 100%)
 - `.github/workflows/dump.yml` — cron ทุก 15 นาที + ปุ่ม Run workflow (เลือก force ได้) + commit/push + keepalive
 - `FFlags.json`, `FFlags.hpp`, `meta.json`, `version` — ไฟล์ผลลัพธ์ที่ถูก push อัตโนมัติ
+
+## ตัวเสริม: Cloudflare Watchdog (ทำให้อัปเดตไว ~5–10 นาที ไม่ต้องรอ cron ของ GitHub)
+
+เพราะ GitHub Actions `schedule` มักถูก GitHub ข้ามรอบจนห่างกันหลายชั่วโมง จึงเพิ่ม Cloudflare Worker ชื่อ `roblox-fflag-watchdog` มาคอยเป็นนาฬิกาปลุกแทน:
+
+- Cloudflare สั่งรัน cron `*/5 * * * *` (ทุก 5 นาที แม่นกว่า GitHub มาก ฟรี 100% รันบน Cloudflare ไม่เกี่ยวกับเครื่องคอมของคุณ)
+- ทุกรอบจะเช็ก build ล่าสุดจาก CDN Roblox เทียบกับไฟล์ `version` ใน branch `main`
+- ถ้าตรงกัน จบทันที (ไม่สั่งงานอะไรเลย) ถ้าไม่ตรง (Roblox เพิ่งอัปเดต) และยังไม่มี workflow กำลังรันอยู่ มันจะสั่ง `workflow_dispatch` (แบบไม่ force) ให้ GitHub Actions โหลด+dump+push ขึ้นลิงก์เดิมของเราทันที (ใช้เวลา ~18 วินาที)
+- ลิงก์ offset ทั้งหมดยังเป็นลิงก์เดิม `raw.githubusercontent.com` และ `scaryiguess.github.io` (ตัว Cloudflare ไม่ได้เก็บไฟล์ ทำหน้าที่แค่ปลุกให้ตรงเวลา จึงไม่มีต้นทุนและไม่มีปัญหาเรื่อง bandwidth)
+- เช็กสถานะสดได้ที่ `https://roblox-fflag-watchdog.miexniz-sq.workers.dev/` หรือสั่งเช็กทันทีที่ `/check`
+- ไฟล์ต้นฉบับอยู่ในโฟลเดอร์ `cloudflare-worker/` (deploy ด้วย `wrangler deploy`) และเก็บ `GH_TOKEN` ไว้ใน Cloudflare Secret (token ของ GitHub ที่มีสิทธิ์ `workflow`) หากวันใด token ถูกเพิกถอนให้รัน `gh auth token | wrangler secret put GH_TOKEN` ในโฟลเดอร์นั้นอีกครั้ง
