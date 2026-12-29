@@ -1,12 +1,12 @@
 {
   "verified": true,
-  "robloxVersion": "version-52ce6b53b208434f",
-  "clientVersion": "0.751.0.7511605",
+  "robloxVersion": "version-dad5a61e875c45b3",
+  "clientVersion": "0.751.0.7511608",
   "channel": "LIVE",
   "method": "static-pe",
-  "dumpedAt": "2026-12-28T12:53:02.630619+00:00",
-  "fflagCount": 15458,
-  "exeSha256": "9f0cc3e6c190656395700eedf7d548692d3c2b4d7dacc37d15640c138c6f30d6",
+  "dumpedAt": "2026-12-29T11:31:46.458332+00:00",
+  "fflagCount": 15461,
+  "exeSha256": "b82d9f36dfe25701631443b8f099934b19e8fc89fa173d4be513dd4c6ea26a62",
   "structs": {
     "ValueGetSet": 48,
     "FlagToValue": 32,
@@ -14,8 +14,8 @@
     "ToValue": 32
   },
   "verification": {
-    "structuralValidatedFlags": 15458,
-    "uniqueValueRVAs": 15454,
+    "structuralValidatedFlags": 15461,
+    "uniqueValueRVAs": 15457,
     "uniqueAddressRatio": 0.9997,
     "note": "RVAs verified 100% equal to runtime memory offsets on matching builds"
   },
