@@ -1,7 +1,7 @@
 # Own Roblox FFlag Dumper (Self-Hosted, Auto-Realtime)
 
 ดัมป์ FastFlag offsets ของตัวเอง 100% ไม่ต้องพึ่งเว็บ mirror หรือ repo ของคนอื่น
-รันบน **GitHub Actions (`windows-latest`)** อัตโนมัติทุก **5 นาที** เมื่อไหร่ที่ Roblox ปล่อย build ใหม่ มันจะ:
+รันบน **GitHub Actions (`windows-latest`)** อัตโนมัติทุก **15 นาที** (นาทีที่ 4, 19, 34, 49 เพื่อเลี่ยงคิวหนักของ GitHub ลดปัญหา cron ถูกข้ามจนห่างกันหลายชั่วโมง) เมื่อไหร่ที่ Roblox ปล่อย build ใหม่ มันจะ:
 
 1. เช็ก build ล่าสุดจาก `clientsettingscdn.roblox.com/v2/client-version/WindowsPlayer` (รอบที่เวอร์ชันไม่เปลี่ยนใช้เวลา <1 วินาที จบทันที)
 2. โหลด `RobloxApp.zip` จาก CDN ของ Roblox เอง (`setup.rbxcdn.com`) แล้วดึงเฉพาะไฟล์ `RobloxPlayerBeta.exe` ออกมา
@@ -70,5 +70,5 @@ python dumper.py --method runtime --out out-rt --force
 ## ไฟล์ในระบบ
 
 - `dumper.py` — ตัวดัมป์หลักทั้งหมด (Python stdlib 100%)
-- `.github/workflows/dump.yml` — cron ทุก 5 นาที + ปุ่ม Run workflow (เลือก force ได้) + commit/push + keepalive
+- `.github/workflows/dump.yml` — cron ทุก 15 นาที + ปุ่ม Run workflow (เลือก force ได้) + commit/push + keepalive
 - `FFlags.json`, `FFlags.hpp`, `meta.json`, `version` — ไฟล์ผลลัพธ์ที่ถูก push อัตโนมัติ
